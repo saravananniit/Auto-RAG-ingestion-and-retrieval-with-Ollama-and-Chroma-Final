@@ -1,0 +1,37 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+
+# Local databases (each learner builds their own)
+chroma_store/
+*.db
+*.db-journal
+*.sqlite3
+
+# Your own documents stay private; only the samples are shared
+data/*
+!data/hr_policy.md
+!data/price_list.csv
+!data/employee_handbook.txt
+
+# Build and test caches
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+
+# Secrets, logs, archives
+.env
+.env.*
+!.env.example
+*.log
+*.zip
+
+# Editor and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Keep these in git: pyproject.toml, uv.lock, .python-version

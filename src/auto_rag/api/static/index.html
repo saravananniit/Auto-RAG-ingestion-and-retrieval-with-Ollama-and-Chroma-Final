@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ask your documents</title>
+<style>
+body{margin:0;background:#f6f7f5;color:#22262b;font:16px/1.5 system-ui,Segoe UI,sans-serif}
+main{max-width:820px;margin:0 auto;padding:24px 14px}
+h1{margin:0;font-size:1.5rem}.mute{color:#666d74;font-size:.88rem}
+.card{background:#fff;border:1px solid #dde0da;border-radius:12px;padding:14px;margin-top:14px}
+textarea,select{font:inherit;border:1px solid #c9cdc6;border-radius:8px;padding:8px;background:#fff;max-width:100%}
+textarea{width:100%;box-sizing:border-box;resize:vertical}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:end;margin-top:10px}
+label{display:flex;flex-direction:column;font-size:.8rem;color:#666d74}
+button{font:inherit;background:#0f7a5f;color:#fff;border:0;border-radius:8px;padding:9px 24px;cursor:pointer;margin-left:auto}
+button:disabled{opacity:.5}
+#answer{white-space:pre-wrap;min-height:1.5em}
+.tag{font-size:.74rem;background:#e2f5ee;color:#0f6b52;border-radius:20px;padding:1px 9px;margin-right:4px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.8rem;background:#f3f4f1;padding:10px;border-radius:8px}
+.error{color:#b03a2e}
+</style>
+</head>
+<body>
+<main>
+  <h1>Ask your documents</h1>
+  <div class="mute" id="status">Connecting…</div>
+
+  <form class="card" id="form">
+    <textarea id="question" rows="3" placeholder="How many casual leaves per year?" required></textarea>
+    <div class="row">
+      <label>File<select id="source"><option value="">All files</option></select></label>
+      <label>Model<select id="model"></select></label>
+      <label>Chunks<select id="topk"><option>3</option><option selected>4</option><option>6</option><option>8</option></select></label>
+      <button id="go">Ask</button>
+    </div>
+  </form>
+
+  <div class="card"><b>Answer</b><div id="answer" class="mute">Your answer appears here.</div></div>
+  <div id="sources"></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+// textContent everywhere: document text is never run as HTML
+const el = (tag, text, cls) => { const e = document.createElement(tag); e.textContent = text ?? ""; if (cls) e.className = cls; return e; };
+
+async function loadStatus() {
+  const s = await (await fetch("/api/status")).json();
+  $("status").textContent = s.errors.length ? s.errors.join(" | ") : `${s.chunks} chunks from ${s.files.length} file(s)`;
+  $("status").className = s.errors.length ? "error" : "mute";
+  const chosen = $("source").value, model = $("model").value;
+  $("source").replaceChildren(new Option("All files", ""), ...s.files.map(f => new Option(f, f)));
+  if (s.files.includes(chosen)) $("source").value = chosen;
+  const names = s.models.length ? s.models : [s.default_model];
+  $("model").replaceChildren(...names.map(m => new Option(m, m)));
+  $("model").value = model || names.find(n => n.startsWith(s.default_model)) || names[0];
+}
+
+let found = [];
+
+function openSource(n) {
+  const card = $("sources").children[n - 1];
+  if (!card) return;
+  card.querySelector("details").open = true;
+  card.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+// Make [n] clickable. If the model replied with numbers only, show that source's text.
+function finishAnswer() {
+  const box = $("answer"), text = box.textContent;
+  box.replaceChildren(...text.split(/(\[\d+\])/).map(part => {
+    const n = /^\[(\d+)\]$/.exec(part)?.[1];
+    if (!n || !found[n - 1]) return document.createTextNode(part);
+    const link = el("a", part);
+    link.href = "#";
+    link.onclick = e => { e.preventDefault(); openSource(Number(n)); };
+    return link;
+  }));
+  if (/^[\s\[\]\d,.]*$/.test(text)) {
+    const cited = [...text.matchAll(/\d+/g)].map(m => found[m[0] - 1]).filter(Boolean);
+    (cited.length ? cited : found.slice(0, 1)).forEach(d =>
+      box.append(el("div", `The model did not write an answer. Text from ${d.source}:`, "mute"), el("pre", d.text)));
+  }
+}
+
+function showSources(items) {
+  found = items;
+  $("sources").replaceChildren(...items.map((d, i) => {
+    const card = el("div", null, "card");
+    card.append(el("b", `[${i + 1}] ${d.source}`), el("div", [d.section, d.page ? "page " + d.page : ""].filter(Boolean).join(" · "), "mute"));
+    if (d.meaning_rank) card.append(el("span", `meaning #${d.meaning_rank}`, "tag"));
+    if (d.keyword_rank) card.append(el("span", `keyword #${d.keyword_rank}`, "tag"));
+    card.append(el("span", d.chunk_type, "tag"));
+    const more = el("details");
+    more.append(el("summary", "Show text"), el("pre", d.text));
+    card.append(more);
+    return card;
+  }));
+}
+
+function handle(msg) {
+  if (msg.type === "sources") showSources(msg.items);
+  if (msg.type === "token") $("answer").textContent += msg.text;
+  if (msg.type === "done") finishAnswer();
+  if (msg.type === "error") { $("answer").textContent = msg.text; $("answer").className = "error"; }
+}
+
+$("form").onsubmit = async event => {
+  event.preventDefault();
+  $("go").disabled = true;
+  $("answer").textContent = ""; $("answer").className = ""; $("sources").replaceChildren();
+  try {
+    const res = await fetch("/api/ask", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question: $("question").value, source: $("source").value || null,
+                             model: $("model").value || null, top_k: Number($("topk").value) }) });
+    if (!res.ok) throw new Error("Request failed: " + res.status);
+    const reader = res.body.getReader(), decoder = new TextDecoder();
+    let buffer = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop();
+      lines.filter(Boolean).forEach(l => handle(JSON.parse(l)));
+    }
+  } catch (err) { handle({ type: "error", text: String(err) }); }
+  $("go").disabled = false;
+  loadStatus();
+};
+loadStatus();
+</script>
+</body>
+</html>
